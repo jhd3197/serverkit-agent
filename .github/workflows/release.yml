@@ -2,11 +2,7 @@ name: Agent Release
 
 on:
   push:
-    # `master` was renamed to `main` to match the panel repo. This workflow once
-    # listed only `main` while the default branch was `master`, so it could never
-    # fire (plan 28 #20) — both were listed after that, and the rename is now
-    # done. Real releases are cut from the `v*` tag below; the branch trigger
-    # just builds artifacts on merge.
+    # All release entry points must agree on VERSION and the source commit.
     branches:
       - main
     tags:
@@ -23,7 +19,7 @@ on:
         default: false
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: agent-release
   cancel-in-progress: false
 
 permissions:
@@ -52,41 +48,37 @@ jobs:
 
       - name: Get version
         id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
-            VERSION="${GITHUB_REF#refs/tags/v}"
-          else
-            VERSION=$(cat VERSION | tr -d '[:space:]')
-          fi
-          # Refuse to release a version-less build. An empty workflow_dispatch
-          # input (or an empty VERSION file) used to sail straight through here
-          # and tag the release literally "v" -- one such release is still in the
-          # list, and it makes every naive "latest tag" parser resolve an empty
-          # version and build download URLs like /releases/download/v/…
-          if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+'; then
-            echo "::error::Refusing to release: resolved version '$VERSION' is not X.Y.Z" >&2
-            exit 1
-          fi
-
+          set -euo pipefail
+          VERSION="$(tr -d '\r\n' < VERSION)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid VERSION"; exit 1; }
           TAG="v$VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Releasing agent version: $VERSION"
-
-      - name: Create and push tag
-        if: github.event_name == 'push' && github.ref_type != 'tag'
-        run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists, skipping"
+          [[ -z "$REQUESTED_VERSION" || "$REQUESTED_VERSION" == "$VERSION" ]] || {
+            echo "::error::Requested version must match VERSION"; exit 1;
+          }
+          [[ "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == "refs/tags/$TAG" ]] || {
+            echo "::error::Release only from main or the matching tag"; exit 1;
+          }
+          # Fail closed on an API error. Never replace assets, including drafts.
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq "$TAG" <<<"$existing"; then
+            echo "::error::Release $TAG already exists. Increment VERSION."; exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$(git rev-parse HEAD)" ]] || {
+              echo "::error::Tag $TAG belongs to another commit"; exit 1;
+            }
           else
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git tag -a "$TAG" -m "Release $TAG"
-            git push origin "$TAG"
+            git push origin "refs/tags/$TAG"
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   build-ui:
     name: Build Agent UI
@@ -379,7 +371,7 @@ jobs:
     name: Create Release
     runs-on: ubuntu-latest
     # `version` is in this list because the steps below read
-    # needs.version.outputs.tag — outputs are only readable from jobs named in
+    # needs.version.outputs.tag â€” outputs are only readable from jobs named in
     # `needs`, so without it tag_name resolved to empty and action-gh-release
     # refused with "GitHub Releases requires a tag".
     needs: [version, build-binaries, build-deb, build-rpm, build-msi, build-docker]
@@ -408,20 +400,23 @@ jobs:
       - name: Generate checksums
         run: |
           cd release
+          test "$(find . -type f | wc -l)" -eq 10
+          printf '%s\n' "$GITHUB_SHA" > source-commit.txt
           sha256sum * > checksums.txt
+          sha256sum -c checksums.txt
           cat checksums.txt
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          name: ServerKit Agent ${{ needs.version.outputs.tag }}
-          draft: false
-          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
-          files: |
-            release/*
-          body: |
+      - name: Publish the complete release once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'RELEASE_NOTES'
             ## ServerKit Agent ${{ needs.version.outputs.tag }}
+
+            Source commit `${{ github.sha }}`. Upgrade installations reporting v1.3.0 to identify the running build unambiguously.
 
             ### Downloads
 
@@ -494,9 +489,13 @@ jobs:
 
             ### What's New
 
-            See [CHANGELOG](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md) for details.
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            See [CHANGELOG](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/CHANGELOG.md) for details.
+          RELEASE_NOTES
+          opts=()
+          if [[ "$IS_PRERELEASE" == true ]]; then opts+=(--prerelease); fi
+          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "ServerKit Agent $TAG" --notes-file notes.md "${opts[@]}"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
   summary:
     name: Build Summary
@@ -514,21 +513,21 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Platform | Architecture | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|----------|--------------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Linux | amd64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
-          echo "| Linux | arm64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
-          echo "| Windows | amd64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| Linux | amd64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| Linux | arm64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| Windows | amd64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Packages" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| Format | Architecture | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|--------|--------------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| DEB | amd64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
-          echo "| DEB | arm64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
-          echo "| RPM | x86_64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
-          echo "| RPM | aarch64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
-          echo "| MSI | x64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
-          echo "| MSI | ARM64 | ✅ Built |" >> $GITHUB_STEP_SUMMARY
-          echo "| Docker | multi-arch | ✅ Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| DEB | amd64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| DEB | arm64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| RPM | x86_64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| RPM | aarch64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| MSI | x64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| MSI | ARM64 | âœ… Built |" >> $GITHUB_STEP_SUMMARY
+          echo "| Docker | multi-arch | âœ… Built |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Release" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
