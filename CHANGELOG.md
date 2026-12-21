@@ -11,6 +11,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.0]
+
+Upgrade both previous builds labeled 1.3.0. This release gives the permission
+levels and reliability updates their own version. The release includes the
+source commit and checksums. Published files are never replaced on reruns.
+
 ### Fixed
 
 - Commands now run on a bounded worker pool (`security.max_concurrent_commands`,
