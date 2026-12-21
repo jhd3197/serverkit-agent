@@ -128,6 +128,8 @@ rm -rf "serverkit-agent-$VERSION"
 
 # Create spec file
 cat > "$BUILD_ROOT/SPECS/serverkit-agent.spec" << EOF
+# The release Go binary was stripped at link time.
+%global debug_package %{nil}
 Name:           serverkit-agent
 Version:        $VERSION
 Release:        1%{?dist}

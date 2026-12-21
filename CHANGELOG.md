@@ -11,6 +11,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.1]
+
+Build Windows installers with native archive extraction and skip empty RPM
+debug packages for stripped Go binaries. Test packages on pull requests before
+publishing the image or release. The 1.4.0 tag did not produce a full release.
+
 ## [1.4.0]
 
 Upgrade both previous builds labeled 1.3.0. This release gives the permission

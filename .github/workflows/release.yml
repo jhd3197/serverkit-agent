@@ -1,6 +1,8 @@
 name: Agent Release
 
 on:
+  pull_request:
+    branches: [main]
   push:
     # All release entry points must agree on VERSION and the source commit.
     branches:
@@ -19,11 +21,11 @@ on:
         default: false
 
 concurrency:
-  group: agent-release
+  group: agent-release-${{ github.event.pull_request.number || 'publish' }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   GO_VERSION: '1.23'
@@ -59,6 +61,11 @@ jobs:
           [[ -z "$REQUESTED_VERSION" || "$REQUESTED_VERSION" == "$VERSION" ]] || {
             echo "::error::Requested version must match VERSION"; exit 1;
           }
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           [[ "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == "refs/tags/$TAG" ]] || {
             echo "::error::Release only from main or the matching tag"; exit 1;
           }
@@ -71,14 +78,34 @@ jobs:
             [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$(git rev-parse HEAD)" ]] || {
               echo "::error::Tag $TAG belongs to another commit"; exit 1;
             }
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  tag:
+    name: Tag the packaged commit
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    needs: [version, build-deb, build-rpm, build-msi]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create the tag once
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]] || exit 1
           else
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git tag -a "$TAG" -m "Release $TAG"
             git push origin "refs/tags/$TAG"
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   build-ui:
     name: Build Agent UI
@@ -311,10 +338,10 @@ jobs:
           path: dist/
 
       - name: Extract binary
-        shell: bash
+        shell: pwsh
         run: |
-          cd dist
-          unzip serverkit-agent-${{ needs.version.outputs.version }}-windows-${{ matrix.goarch }}.zip
+          Set-Location dist
+          Expand-Archive -LiteralPath "serverkit-agent-${{ needs.version.outputs.version }}-windows-${{ matrix.goarch }}.zip" -DestinationPath .
 
       - name: Build MSI
         shell: pwsh
@@ -333,8 +360,9 @@ jobs:
   # Build Docker image
   build-docker:
     name: Build Docker Image
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    needs: version
+    needs: [version, tag]
 
     steps:
       - name: Checkout code
@@ -369,6 +397,7 @@ jobs:
 
   release:
     name: Create Release
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # `version` is in this list because the steps below read
     # needs.version.outputs.tag â€” outputs are only readable from jobs named in
