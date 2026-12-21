@@ -57,8 +57,10 @@ for the full flow and security properties.
 ### Docker (Recommended for containerized environments)
 
 ```bash
-# Pull the image
-docker pull jhd3197/serverkit-agent:latest
+# Build the tagged source locally when the registry image is unavailable
+git clone --branch v1.4.2 --depth 1 https://github.com/jhd3197/serverkit-agent.git
+cd serverkit-agent
+docker build --build-arg VERSION="$(cat VERSION)" --build-arg GIT_COMMIT="$(git rev-parse HEAD)" -t jhd3197/serverkit-agent:latest .
 
 # Register the agent (one-time setup)
 docker run --rm -v serverkit-agent-config:/etc/serverkit-agent \
@@ -384,7 +386,7 @@ key:
 ```bash
 # Build with version info
 docker build \
-  --build-arg VERSION=1.0.0 \
+  --build-arg VERSION="$(cat VERSION)" \
   --build-arg BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ") \
   --build-arg GIT_COMMIT=$(git rev-parse --short HEAD) \
   -t jhd3197/serverkit-agent:latest .
