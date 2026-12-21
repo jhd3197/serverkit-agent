@@ -4,7 +4,7 @@
 # ============================================
 # Stage 1: Build agent desktop UI (embedded by //go:embed)
 # ============================================
-FROM node:20-alpine AS ui-builder
+FROM --platform=$BUILDPLATFORM node:20-alpine AS ui-builder
 
 WORKDIR /build
 
@@ -20,7 +20,7 @@ RUN cd ui && npm run build
 # ============================================
 # Stage 2: Build Go binary
 # ============================================
-FROM golang:1.23-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS builder
 
 # Install build dependencies
 RUN apk add --no-cache git ca-certificates tzdata
@@ -45,8 +45,9 @@ ARG BUILD_TIME=unknown
 ARG GIT_COMMIT=unknown
 
 # Target architecture for multi-platform builds (buildx sets these).
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+ARG TARGETPLATFORM
+ARG TARGETOS
+ARG TARGETARCH
 
 # Build the agent binary
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
@@ -56,6 +57,16 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
         -X main.GitCommit=${GIT_COMMIT}" \
     -o serverkit-agent \
     ./cmd/agent
+
+# Compare the compiled Go binary against the independent buildx platform.
+# An ARG TARGETARCH default can silently override the requested architecture.
+RUN set -eu; \
+    case "$TARGETPLATFORM" in \
+        linux/amd64) expected=amd64 ;; \
+        linux/arm64|linux/arm64/v8) expected=arm64 ;; \
+        *) expected="$TARGETARCH" ;; \
+    esac; \
+    go version -m ./serverkit-agent | grep -F "GOARCH=$expected"
 
 # ============================================
 # Stage 3: Runtime

@@ -5,11 +5,18 @@ All notable changes to the **ServerKit agent** are documented here.
 The agent is versioned and released independently from the ServerKit control
 panel. Release builds are produced by the `Agent Release` workflow and tagged
 `vX.Y.Z`; each tag publishes Linux (amd64/arm64) binaries + `.deb`/`.rpm`,
-Windows (x64/arm64) `.msi` installers, and a multi-arch Docker image.
+Windows (x64/arm64) `.msi` installers, and a multi-arch Docker build. Registry publication requires a configured publisher.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [1.4.2]
+
+The container build now cross-compiles on the native builder and checks the
+embedded Go architecture against the requested platform. The prior Dockerfile
+selected amd64 for both amd64 and arm64. The 1.4.1 release was stopped before
+publication. Use 1.4.2 for the complete set of packages.
 
 ## [1.4.1]
 
